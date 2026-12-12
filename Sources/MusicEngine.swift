@@ -43,18 +43,37 @@ class MusicEngine: ObservableObject {
 
     private let player = MPMusicPlayerController.systemMusicPlayer
     private var timer: AnyCancellable?
-    private var lastFetchedID: UInt64?
+    private var lastFetchedKey: String?
 
     init() {
         requestAuthorization()
+        player.beginGeneratingPlaybackNotifications()
+        NotificationCenter.default.addObserver(forName: .MPMusicPlayerControllerNowPlayingItemDidChange, object: player, queue: .main) { [weak self] _ in
+            self?.syncSystemNowPlaying()
+        }
+        NotificationCenter.default.addObserver(forName: .MPMusicPlayerControllerPlaybackStateDidChange, object: player, queue: .main) { [weak self] _ in
+            self?.syncSystemNowPlaying()
+        }
         timer = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect().sink { [weak self] _ in
             guard let self = self else { return }
-            self.isPlaying = (self.player.playbackState == .playing)
-            if self.isPlaying {
-                self.currentTime = self.player.currentPlaybackTime
-                self.updateLyric()
+            self.syncSystemNowPlaying()
+        }
+    }
+
+    func syncSystemNowPlaying() {
+        isPlaying = (player.playbackState == .playing)
+        currentTime = player.currentPlaybackTime
+        if let item = player.nowPlayingItem {
+            let live = makeTrack(item)
+            let key = "\(live.title)_\(live.artist)"
+            if currentTrack?.title != live.title || currentTrack?.artist != live.artist {
+                currentTrack = live
+                if lastFetchedKey != key {
+                    fetchLyrics(for: live)
+                }
             }
         }
+        updateLyric()
     }
 
     func requestAuthorization() {
@@ -68,13 +87,13 @@ class MusicEngine: ObservableObject {
 
     func loadLibrary() {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let items = (MPMediaQuery.songs().items ?? Array<MPMediaItem>()).filter { !$0.isCloudItem }
-            let tracks = items.map { self?.makeTrack($0) }.compactMap { $0 }
+            let items = MPMediaQuery.songs().items ?? Array<MPMediaItem>()
+            let tracks = items.compactMap { self?.makeTrack($0) }
 
             var pGroups = Array<MediaGroup>()
             for col in (MPMediaQuery.playlists().collections ?? Array<MPMediaItemCollection>()) {
                 guard let pl = col as? MPMediaPlaylist else { continue }
-                let pTracks = pl.items.filter { !$0.isCloudItem }.compactMap { self?.makeTrack($0) }
+                let pTracks = pl.items.compactMap { self?.makeTrack($0) }
                 if !pTracks.isEmpty {
                     pGroups.append(MediaGroup(id: "pl_\(pl.persistentID)", title: pl.name ?? "Playlist", subtitle: "\(pTracks.count) Songs", artwork: pTracks.first?.artwork, tracks: pTracks))
                 }
@@ -83,7 +102,7 @@ class MusicEngine: ObservableObject {
             var aGroups = Array<MediaGroup>()
             for col in (MPMediaQuery.albums().collections ?? Array<MPMediaItemCollection>()) {
                 guard let rep = col.representativeItem else { continue }
-                let aTracks = col.items.filter { !$0.isCloudItem }.compactMap { self?.makeTrack($0) }
+                let aTracks = col.items.compactMap { self?.makeTrack($0) }
                 if !aTracks.isEmpty {
                     aGroups.append(MediaGroup(id: "al_\(rep.albumPersistentID)", title: rep.albumTitle ?? "Album", subtitle: rep.artist ?? "", artwork: aTracks.first?.artwork, tracks: aTracks))
                 }
@@ -93,10 +112,7 @@ class MusicEngine: ObservableObject {
                 self?.allTracks = tracks
                 self?.playlists = pGroups
                 self?.albums = aGroups
-                if let now = self?.player.nowPlayingItem, let found = tracks.first(where: { $0.id == now.persistentID }) {
-                    self?.currentTrack = found
-                    self?.fetchLyrics(for: found)
-                }
+                self?.syncSystemNowPlaying()
             }
         }
     }
@@ -132,18 +148,22 @@ class MusicEngine: ObservableObject {
     }
 
     func nextTrack() {
-        guard !allTracks.isEmpty else { return }
-        if let cur = currentTrack, let idx = allTracks.firstIndex(of: cur) {
+        if !allTracks.isEmpty, let cur = currentTrack, let idx = allTracks.firstIndex(of: cur) {
             let nextIdx = shuffleMode == .songs ? Int.random(in: 0..<allTracks.count) : (idx + 1) % allTracks.count
             play(track: allTracks[nextIdx])
-        } else if let first = allTracks.first { play(track: first) }
+        } else {
+            player.skipToNextItem()
+            syncSystemNowPlaying()
+        }
     }
 
     func previousTrack() {
         if player.currentPlaybackTime > 3 { seek(to: 0); return }
-        guard !allTracks.isEmpty else { return }
-        if let cur = currentTrack, let idx = allTracks.firstIndex(of: cur) {
+        if !allTracks.isEmpty, let cur = currentTrack, let idx = allTracks.firstIndex(of: cur) {
             play(track: allTracks[(idx - 1 + allTracks.count) % allTracks.count])
+        } else {
+            player.skipToPreviousItem()
+            syncSystemNowPlaying()
         }
     }
 
@@ -163,7 +183,7 @@ class MusicEngine: ObservableObject {
     }
 
     func fetchLyrics(for track: TrackItem) {
-        lastFetchedID = track.id
+        lastFetchedKey = "\(track.title)_\(track.artist)"
         isLoadingLyrics = true
         syncedLyrics = Array<LyricLine>()
         activeLyricIndex = nil
@@ -178,7 +198,7 @@ class MusicEngine: ObservableObject {
         req.setValue("Prism27/1.0 (iOS)", forHTTPHeaderField: "User-Agent")
         URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
             DispatchQueue.main.async {
-                guard let self = self, self.lastFetchedID == track.id else { return }
+                guard let self = self, self.lastFetchedKey == "\(track.title)_\(track.artist)" else { return }
                 self.isLoadingLyrics = false
                 guard let data = data,
                       let list = try? JSONSerialization.jsonObject(with: data) as? Array<Dictionary<String, Any>>,
