@@ -1,25 +1,26 @@
-name: GlassMusic27
+name: Prism27
 options:
   bundleIdPrefix: com.custom
   deploymentTarget:
     iOS: "15.0"
 targets:
-  GlassMusic27:
+  Prism27:
     type: application
     platform: iOS
     sources:
       - Sources
+      - Assets.xcassets
     info:
       path: Sources/Info.plist
       properties:
-        CFBundleDisplayName: Music
+        CFBundleDisplayName: Prism 27
         UILaunchScreen: {}
-        NSAppleMusicUsageDescription: "GlassMusic27 needs access to your Apple Music library to display and play your songs."
+        NSAppleMusicUsageDescription: "Prism 27 needs access to your Apple Music library to display and play your songs."
         UIRequiredDeviceCapabilities:
           - arm64
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.custom.glassmusic27
+        PRODUCT_BUNDLE_IDENTIFIER: com.custom.prism27
         IPHONEOS_DEPLOYMENT_TARGET: "15.0"
         SWIFT_VERSION: "5.0"
         CODE_SIGN_IDENTITY: ""
