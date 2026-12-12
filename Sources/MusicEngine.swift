@@ -13,6 +13,14 @@ struct TrackItem: Identifiable, Hashable {
     let persistentID: MPMediaEntityPersistentID
 }
 
+struct MediaGroup: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let subtitle: String
+    let artwork: UIImage?
+    let tracks: Array<TrackItem>
+}
+
 struct LyricLine: Identifiable, Equatable {
     let id = UUID()
     let time: TimeInterval
@@ -22,6 +30,8 @@ struct LyricLine: Identifiable, Equatable {
 class MusicEngine: ObservableObject {
     @Published var isAuthorized = false
     @Published var allTracks = Array<TrackItem>()
+    @Published var playlists = Array<MediaGroup>()
+    @Published var albums = Array<MediaGroup>()
     @Published var currentTrack: TrackItem?
     @Published var isPlaying = false
     @Published var currentTime: TimeInterval = 0
@@ -31,16 +41,19 @@ class MusicEngine: ObservableObject {
     @Published var isLoadingLyrics = false
     @Published var activeLyricIndex: Int? = nil
 
-    private let player = MPMusicPlayerController.applicationMusicPlayer
+    private let player = MPMusicPlayerController.systemMusicPlayer
     private var timer: AnyCancellable?
     private var lastFetchedID: UInt64?
 
     init() {
         requestAuthorization()
         timer = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect().sink { [weak self] _ in
-            guard let self = self, self.player.playbackState == .playing else { return }
-            self.currentTime = self.player.currentPlaybackTime
-            self.updateLyric()
+            guard let self = self else { return }
+            self.isPlaying = (self.player.playbackState == .playing)
+            if self.isPlaying {
+                self.currentTime = self.player.currentPlaybackTime
+                self.updateLyric()
+            }
         }
     }
 
@@ -55,35 +68,60 @@ class MusicEngine: ObservableObject {
 
     func loadLibrary() {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let items = MPMediaQuery.songs().items ?? Array<MPMediaItem>()
-            let tracks = items.map {
-                TrackItem(
-                    id: $0.persistentID,
-                    title: $0.title ?? "Unknown",
-                    artist: $0.artist ?? "Unknown Artist",
-                    albumTitle: $0.albumTitle ?? "",
-                    duration: $0.playbackDuration,
-                    artwork: $0.artwork?.image(at: CGSize(width: 500, height: 500)),
-                    persistentID: $0.persistentID
-                )
+            let items = (MPMediaQuery.songs().items ?? Array<MPMediaItem>()).filter { !$0.isCloudItem }
+            let tracks = items.map { self?.makeTrack($0) }.compactMap { $0 }
+
+            var pGroups = Array<MediaGroup>()
+            for col in (MPMediaQuery.playlists().collections ?? Array<MPMediaItemCollection>()) {
+                guard let pl = col as? MPMediaPlaylist else { continue }
+                let pTracks = pl.items.filter { !$0.isCloudItem }.compactMap { self?.makeTrack($0) }
+                if !pTracks.isEmpty {
+                    pGroups.append(MediaGroup(id: "pl_\(pl.persistentID)", title: pl.name ?? "Playlist", subtitle: "\(pTracks.count) Songs", artwork: pTracks.first?.artwork, tracks: pTracks))
+                }
             }
+
+            var aGroups = Array<MediaGroup>()
+            for col in (MPMediaQuery.albums().collections ?? Array<MPMediaItemCollection>()) {
+                guard let rep = col.representativeItem else { continue }
+                let aTracks = col.items.filter { !$0.isCloudItem }.compactMap { self?.makeTrack($0) }
+                if !aTracks.isEmpty {
+                    aGroups.append(MediaGroup(id: "al_\(rep.albumPersistentID)", title: rep.albumTitle ?? "Album", subtitle: rep.artist ?? "", artwork: aTracks.first?.artwork, tracks: aTracks))
+                }
+            }
+
             DispatchQueue.main.async {
                 self?.allTracks = tracks
-                if let now = self?.player.nowPlayingItem {
-                    self?.currentTrack = tracks.first(where: { $0.id == now.persistentID })
+                self?.playlists = pGroups
+                self?.albums = aGroups
+                if let now = self?.player.nowPlayingItem, let found = tracks.first(where: { $0.id == now.persistentID }) {
+                    self?.currentTrack = found
+                    self?.fetchLyrics(for: found)
                 }
             }
         }
     }
 
+    private func makeTrack(_ item: MPMediaItem) -> TrackItem {
+        TrackItem(
+            id: item.persistentID,
+            title: item.title ?? "Unknown",
+            artist: item.artist ?? "Unknown Artist",
+            albumTitle: item.albumTitle ?? "",
+            duration: max(item.playbackDuration, 1),
+            artwork: item.artwork?.image(at: CGSize(width: 500, height: 500)),
+            persistentID: item.persistentID
+        )
+    }
+
     func play(track: TrackItem) {
-        let allItems = MPMediaQuery.songs().items ?? Array<MPMediaItem>()
-        player.setQueue(with: MPMediaItemCollection(items: allItems))
-        if let match = allItems.first(where: { $0.persistentID == track.persistentID }) {
-            player.nowPlayingItem = match
+        let pred = MPMediaPropertyPredicate(value: track.persistentID, forProperty: MPMediaItemPropertyPersistentID)
+        if let items = MPMediaQuery(filterPredicates: Set([pred])).items, !items.isEmpty {
+            player.setQueue(with: MPMediaItemCollection(items: items))
+            player.nowPlayingItem = items.first
+            player.play()
         }
-        player.play()
         currentTrack = track
+        currentTime = 0
         isPlaying = true
         fetchLyrics(for: track)
     }
@@ -93,34 +131,27 @@ class MusicEngine: ObservableObject {
         else { player.play(); isPlaying = true }
     }
 
-    func nextTrack() { player.skipToNextItem(); syncItem() }
+    func nextTrack() {
+        guard !allTracks.isEmpty else { return }
+        if let cur = currentTrack, let idx = allTracks.firstIndex(of: cur) {
+            let nextIdx = shuffleMode == .songs ? Int.random(in: 0..<allTracks.count) : (idx + 1) % allTracks.count
+            play(track: allTracks[nextIdx])
+        } else if let first = allTracks.first { play(track: first) }
+    }
+
     func previousTrack() {
-        if player.currentPlaybackTime > 3 { player.currentPlaybackTime = 0 }
-        else { player.skipToPreviousItem(); syncItem() }
+        if player.currentPlaybackTime > 3 { seek(to: 0); return }
+        guard !allTracks.isEmpty else { return }
+        if let cur = currentTrack, let idx = allTracks.firstIndex(of: cur) {
+            play(track: allTracks[(idx - 1 + allTracks.count) % allTracks.count])
+        }
     }
 
-    func seek(to time: TimeInterval) {
-        player.currentPlaybackTime = time
-        currentTime = time
-        updateLyric()
-    }
-
-    func toggleShuffle() {
-        shuffleMode = (shuffleMode == .off) ? .songs : .off
-        player.shuffleMode = shuffleMode
-    }
-
+    func seek(to time: TimeInterval) { player.currentPlaybackTime = time; currentTime = time; updateLyric() }
+    func toggleShuffle() { shuffleMode = (shuffleMode == .off) ? .songs : .off }
     func cycleRepeat() {
         repeatMode = (repeatMode == .none) ? .all : (repeatMode == .all ? .one : .none)
         player.repeatMode = repeatMode
-    }
-
-    private func syncItem() {
-        isPlaying = (player.playbackState == .playing)
-        if let item = player.nowPlayingItem, let found = allTracks.first(where: { $0.id == item.persistentID }) {
-            currentTrack = found
-            if lastFetchedID != found.id { fetchLyrics(for: found) }
-        }
     }
 
     private func updateLyric() {
@@ -136,21 +167,27 @@ class MusicEngine: ObservableObject {
         isLoadingLyrics = true
         syncedLyrics = Array<LyricLine>()
         activeLyricIndex = nil
-        var comp = URLComponents(string: "https://lrclib.net")
-        comp?.queryItems = [
-            URLQueryItem(name: "track_name", value: track.title),
-            URLQueryItem(name: "artist_name", value: track.artist),
-            URLQueryItem(name: "duration", value: String(Int(track.duration)))
-        ]
-        guard let url = comp?.url else { isLoadingLyrics = false; return }
-        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+        var clean = track.title
+        if let r = clean.range(of: " (feat.", options: .caseInsensitive) { clean = String(clean[..<r.lowerBound]) }
+        if let r = clean.range(of: " [", options: .caseInsensitive) { clean = String(clean[..<r.lowerBound]) }
+        var comp = URLComponents()
+        comp.scheme = "https"; comp.host = "lrclib.net"; comp.path = "/api/search"
+        comp.queryItems = [URLQueryItem(name: "q", value: "\(clean) \(track.artist)")]
+        guard let url = comp.url else { isLoadingLyrics = false; return }
+        var req = URLRequest(url: url)
+        req.setValue("Prism27/1.0 (iOS)", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
             DispatchQueue.main.async {
                 guard let self = self, self.lastFetchedID == track.id else { return }
                 self.isLoadingLyrics = false
                 guard let data = data,
-                      let json = try? JSONSerialization.jsonObject(with: data) as? Dictionary<String, Any>,
-                      let lrc = json["syncedLyrics"] as? String else { return }
-                self.syncedLyrics = self.parseLRC(lrc)
+                      let list = try? JSONSerialization.jsonObject(with: data) as? Array<Dictionary<String, Any>>,
+                      let best = list.first(where: { ($0["syncedLyrics"] as? String)?.isEmpty == false }) ?? list.first else { return }
+                if let lrc = best["syncedLyrics"] as? String, !lrc.isEmpty {
+                    self.syncedLyrics = self.parseLRC(lrc)
+                } else if let plain = best["plainLyrics"] as? String, !plain.isEmpty {
+                    self.syncedLyrics = plain.components(separatedBy: .newlines).filter { !$0.isEmpty }.enumerated().map { LyricLine(time: Double($0.offset) * 4.0, text: $0.element) }
+                }
             }
         }.resume()
     }
