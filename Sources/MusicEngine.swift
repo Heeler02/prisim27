@@ -55,8 +55,7 @@ class MusicEngine: ObservableObject {
             self?.syncSystemNowPlaying()
         }
         timer = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect().sink { [weak self] _ in
-            guard let self = self else { return }
-            self.syncSystemNowPlaying()
+            self?.syncSystemNowPlaying()
         }
     }
 
@@ -68,9 +67,7 @@ class MusicEngine: ObservableObject {
             let key = "\(live.title)_\(live.artist)"
             if currentTrack?.title != live.title || currentTrack?.artist != live.artist {
                 currentTrack = live
-                if lastFetchedKey != key {
-                    fetchLyrics(for: live)
-                }
+                if lastFetchedKey != key { fetchLyrics(for: live) }
             }
         }
         updateLyric()
@@ -89,7 +86,6 @@ class MusicEngine: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let items = MPMediaQuery.songs().items ?? Array<MPMediaItem>()
             let tracks = items.compactMap { self?.makeTrack($0) }
-
             var pGroups = Array<MediaGroup>()
             for col in (MPMediaQuery.playlists().collections ?? Array<MPMediaItemCollection>()) {
                 guard let pl = col as? MPMediaPlaylist else { continue }
@@ -98,7 +94,6 @@ class MusicEngine: ObservableObject {
                     pGroups.append(MediaGroup(id: "pl_\(pl.persistentID)", title: pl.name ?? "Playlist", subtitle: "\(pTracks.count) Songs", artwork: pTracks.first?.artwork, tracks: pTracks))
                 }
             }
-
             var aGroups = Array<MediaGroup>()
             for col in (MPMediaQuery.albums().collections ?? Array<MPMediaItemCollection>()) {
                 guard let rep = col.representativeItem else { continue }
@@ -107,7 +102,6 @@ class MusicEngine: ObservableObject {
                     aGroups.append(MediaGroup(id: "al_\(rep.albumPersistentID)", title: rep.albumTitle ?? "Album", subtitle: rep.artist ?? "", artwork: aTracks.first?.artwork, tracks: aTracks))
                 }
             }
-
             DispatchQueue.main.async {
                 self?.allTracks = tracks
                 self?.playlists = pGroups
@@ -118,15 +112,7 @@ class MusicEngine: ObservableObject {
     }
 
     private func makeTrack(_ item: MPMediaItem) -> TrackItem {
-        TrackItem(
-            id: item.persistentID,
-            title: item.title ?? "Unknown",
-            artist: item.artist ?? "Unknown Artist",
-            albumTitle: item.albumTitle ?? "",
-            duration: max(item.playbackDuration, 1),
-            artwork: item.artwork?.image(at: CGSize(width: 500, height: 500)),
-            persistentID: item.persistentID
-        )
+        TrackItem(id: item.persistentID, title: item.title ?? "Unknown", artist: item.artist ?? "Unknown Artist", albumTitle: item.albumTitle ?? "", duration: max(item.playbackDuration, 1), artwork: item.artwork?.image(at: CGSize(width: 500, height: 500)), persistentID: item.persistentID)
     }
 
     func play(track: TrackItem) {
@@ -136,9 +122,7 @@ class MusicEngine: ObservableObject {
             player.nowPlayingItem = items.first
             player.play()
         }
-        currentTrack = track
-        currentTime = 0
-        isPlaying = true
+        currentTrack = track; currentTime = 0; isPlaying = true
         fetchLyrics(for: track)
     }
 
@@ -151,20 +135,14 @@ class MusicEngine: ObservableObject {
         if !allTracks.isEmpty, let cur = currentTrack, let idx = allTracks.firstIndex(of: cur) {
             let nextIdx = shuffleMode == .songs ? Int.random(in: 0..<allTracks.count) : (idx + 1) % allTracks.count
             play(track: allTracks[nextIdx])
-        } else {
-            player.skipToNextItem()
-            syncSystemNowPlaying()
-        }
+        } else { player.skipToNextItem(); syncSystemNowPlaying() }
     }
 
     func previousTrack() {
         if player.currentPlaybackTime > 3 { seek(to: 0); return }
         if !allTracks.isEmpty, let cur = currentTrack, let idx = allTracks.firstIndex(of: cur) {
             play(track: allTracks[(idx - 1 + allTracks.count) % allTracks.count])
-        } else {
-            player.skipToPreviousItem()
-            syncSystemNowPlaying()
-        }
+        } else { player.skipToPreviousItem(); syncSystemNowPlaying() }
     }
 
     func seek(to time: TimeInterval) { player.currentPlaybackTime = time; currentTime = time; updateLyric() }
@@ -184,9 +162,7 @@ class MusicEngine: ObservableObject {
 
     func fetchLyrics(for track: TrackItem) {
         lastFetchedKey = "\(track.title)_\(track.artist)"
-        isLoadingLyrics = true
-        syncedLyrics = Array<LyricLine>()
-        activeLyricIndex = nil
+        isLoadingLyrics = true; syncedLyrics = Array<LyricLine>(); activeLyricIndex = nil
         var clean = track.title
         if let r = clean.range(of: " (feat.", options: .caseInsensitive) { clean = String(clean[..<r.lowerBound]) }
         if let r = clean.range(of: " [", options: .caseInsensitive) { clean = String(clean[..<r.lowerBound]) }
