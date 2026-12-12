@@ -12,22 +12,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Generate Original Monochrome App Icon
+      - name: Setup Custom App Icon
         run: |
           mkdir -p Assets.xcassets/AppIcon.appiconset
-          pip3 install pillow || true
-          python3 -c '
-          from PIL import Image, ImageDraw
-          img = Image.new("RGB", (1024, 1024), (18, 18, 22))
-          d = ImageDraw.Draw(img)
-          d.rounded_rectangle([(40, 40), (984, 984)], radius=210, outline=(245, 245, 250), width=18)
-          d.ellipse([(260, 620), (440, 780)], fill=(255, 255, 255))
-          d.ellipse([(580, 560), (760, 720)], fill=(255, 255, 255))
-          d.rectangle([(395, 300), (440, 700)], fill=(255, 255, 255))
-          d.rectangle([(715, 240), (760, 640)], fill=(255, 255, 255))
-          d.polygon([(395, 300), (760, 240), (760, 330), (395, 390)], fill=(255, 255, 255))
-          img.save("Assets.xcassets/AppIcon.appiconset/icon.png")
-          ' || true
+          cp icon.png Assets.xcassets/AppIcon.appiconset/icon.png
           cat << 'EOF' > Assets.xcassets/AppIcon.appiconset/Contents.json
           {
             "images" : [
