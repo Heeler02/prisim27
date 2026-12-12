@@ -1,0 +1,76 @@
+name: Build Prism 27 IPA
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Generate Original Monochrome App Icon
+        run: |
+          mkdir -p Assets.xcassets/AppIcon.appiconset
+          pip3 install pillow || true
+          python3 -c '
+          from PIL import Image, ImageDraw
+          img = Image.new("RGB", (1024, 1024), (18, 18, 22))
+          d = ImageDraw.Draw(img)
+          d.rounded_rectangle([(40, 40), (984, 984)], radius=210, outline=(245, 245, 250), width=18)
+          d.ellipse([(260, 620), (440, 780)], fill=(255, 255, 255))
+          d.ellipse([(580, 560), (760, 720)], fill=(255, 255, 255))
+          d.rectangle([(395, 300), (440, 700)], fill=(255, 255, 255))
+          d.rectangle([(715, 240), (760, 640)], fill=(255, 255, 255))
+          d.polygon([(395, 300), (760, 240), (760, 330), (395, 390)], fill=(255, 255, 255))
+          img.save("Assets.xcassets/AppIcon.appiconset/icon.png")
+          ' || true
+          cat << 'EOF' > Assets.xcassets/AppIcon.appiconset/Contents.json
+          {
+            "images" : [
+              {
+                "filename" : "icon.png",
+                "idiom" : "universal",
+                "platform" : "ios",
+                "size" : "1024x1024"
+              }
+            ],
+            "info" : {
+              "author" : "xcode",
+              "version" : 1
+            }
+          }
+          EOF
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode Project
+        run: xcodegen generate
+
+      - name: Build Unsigned App
+        run: |
+          xcodebuild build \
+            -project Prism27.xcodeproj \
+            -scheme Prism27 \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -r build/Build/Products/Release-iphoneos/Prism27.app Payload/
+          zip -r Prism27.ipa Payload
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Prism27-IPA
+          path: Prism27.ipa
